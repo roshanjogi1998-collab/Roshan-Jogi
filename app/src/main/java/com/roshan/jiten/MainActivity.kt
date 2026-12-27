@@ -1,18 +1,20 @@
 package com.roshan.jiten
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Color
+import android.hardware.camera2.CameraAccessException
+import android.hardware.camera2.CameraManager
+import android.net.Uri
 import android.os.Bundle
-import android.provider.Settings
 import android.speech.RecognizerIntent
 import android.speech.tts.TextToSpeech
 import android.view.Gravity
 import android.widget.Button
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -21,213 +23,166 @@ import java.util.Locale
 class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     private lateinit var statusText: TextView
-    private lateinit var commandText: TextView
-    private var tts: TextToSpeech? = null
-    private var ttsReady = false
+    private lateinit var tts: TextToSpeech
+    private var isFlashOn = false
 
-    private val audioPermissionLauncher =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-            if (granted) {
-                startVoiceListening()
-            } else {
-                updateStatus("माइक की परमिशन ज़रूरी है।")
-            }
+    private val speechLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == RESULT_OK && result.data != null) {
+            val matches = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+            val command = matches?.firstOrNull()?.lowercase(Locale.getDefault()) ?: ""
+            statusText.text = "आपने बोला: $command"
+            handleCommand(command)
         }
+    }
 
-    private val speechLauncher =
-        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-            if (result.resultCode == RESULT_OK) {
-                val matches = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
-                val spoken = matches?.firstOrNull()?.trim().orEmpty()
-                if (spoken.isNotEmpty()) {
-                    commandText.text = "आपने कहा: $spoken"
-                    handleCommand(spoken)
-                }
-            }
+    private val permissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { permissions ->
+        val micGranted = permissions[Manifest.permission.RECORD_AUDIO] ?: false
+        if (micGranted) {
+            startListening()
+        } else {
+            Toast.makeText(this, "माइक की परमिशन ज़रूरी है", Toast.LENGTH_SHORT).show()
         }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        tts = TextToSpeech(this, this)
 
-        val scrollView = ScrollView(this).apply {
-            setBackgroundColor(Color.parseColor("#121212"))
-        }
+        tts = TextToSpeech(this, this)
 
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(48, 80, 48, 80)
-        }
-
-        val title = TextView(this).apply {
-            text = "Jiten Assistant"
-            textSize = 26f
-            setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
+            setPadding(48, 48, 48, 48)
         }
 
         statusText = TextView(this).apply {
-            text = "तैयार है। नीचे बटन दबाकर बोलें।"
-            textSize = 16f
-            setTextColor(Color.parseColor("#CCCCCC"))
-            gravity = Gravity.CENTER
-            setPadding(0, 32, 0, 24)
-        }
-
-        commandText = TextView(this).apply {
-            text = ""
+            text = "Jiten Assistant तैयार है!\nनीचे बटन दबाकर कमांड बोलें।"
             textSize = 18f
-            setTextColor(Color.parseColor("#4FC3F7"))
             gravity = Gravity.CENTER
             setPadding(0, 0, 0, 48)
         }
 
         val micButton = Button(this).apply {
-            text = "बोलकर कमांड दें"
+            text = "बोलें (Start Jarvis)"
             textSize = 18f
-            setPadding(40, 32, 40, 32)
-            setOnClickListener { checkPermissionAndListen() }
+            setOnClickListener { checkPermissionsAndListen() }
         }
 
-        val accessibilityButton = Button(this).apply {
-            text = "Accessibility सेटिंग खोलें"
-            textSize = 15f
-            setPadding(32, 24, 32, 24)
-            setOnClickListener {
-                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-            }
-        }
-
-        val space = TextView(this).apply {
-            height = 36
-        }
-
-        layout.addView(title)
         layout.addView(statusText)
-        layout.addView(commandText)
         layout.addView(micButton)
-        layout.addView(space)
-        layout.addView(accessibilityButton)
-        scrollView.addView(layout)
-        setContentView(scrollView)
-    }
-
-    override fun onResume() {
-        super.onResume()
-        val serviceActive = JitenAccessibilityService.instance != null
-        statusText.text = if (serviceActive) {
-            "Accessibility चालू है। कमांड देने के लिए तैयार।"
-        } else {
-            "नोट: पूरा कंट्रोल पाने के लिए Accessibility चालू करें।"
-        }
+        setContentView(layout)
     }
 
     override fun onInit(status: Int) {
         if (status == TextToSpeech.SUCCESS) {
-            val hi = Locale("hi", "IN")
-            val result = tts?.setLanguage(hi)
-            ttsReady = result != TextToSpeech.LANG_MISSING_DATA &&
-                result != TextToSpeech.LANG_NOT_SUPPORTED
+            tts.language = Locale("hi", "IN")
         }
     }
 
-    private fun checkPermissionAndListen() {
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
-            == PackageManager.PERMISSION_GRANTED
-        ) {
-            startVoiceListening()
+    private fun checkPermissionsAndListen() {
+        val micGranted = ContextCompat.checkSelfPermission(
+            this, Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        val camGranted = ContextCompat.checkSelfPermission(
+            this, Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+
+        if (micGranted && camGranted) {
+            startListening()
         } else {
-            audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            permissionLauncher.launch(
+                arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)
+            )
         }
     }
 
-    private fun startVoiceListening() {
+    private fun startListening() {
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(
-                RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
-            )
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "hi-IN")
-            putExtra(RecognizerIntent.EXTRA_PROMPT, "कमांड बोलें (जैसे: YouTube खोलो)")
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "रोशन सर, हुक्म करें...")
         }
         try {
             speechLauncher.launch(intent)
         } catch (e: Exception) {
-            updateStatus("वॉइस रिकग्निशन उपलब्ध नहीं है।")
+            Toast.makeText(this, "आपका फ़ोन वॉइस रिकग्निशन सपोर्ट नहीं कर रहा", Toast.LENGTH_SHORT).show()
         }
     }
 
-    private fun handleCommand(rawText: String) {
-        val lower = rawText.lowercase(Locale.getDefault())
-        val service = JitenAccessibilityService.instance
-
+    private fun handleCommand(cmd: String) {
         when {
-            lower.contains("home") || lower.contains("होम") -> {
-                if (service?.pressHome() == true) speakAndShow("होम स्क्रीन पर आ गए।")
-                else updateStatus("पहले Accessibility चालू करें।")
+            cmd.contains("youtube") || cmd.contains("यूट्यूब") -> {
+                speak("यूट्यूब खोल रहा हूँ रोशन सर")
+                openApp("com.google.android.youtube", "https://www.youtube.com")
             }
-            lower.contains("back") || lower.contains("वापस") || lower.contains("बैक") -> {
-                if (service?.pressBack() == true) speakAndShow("वापस आ गए।")
-                else updateStatus("पहले Accessibility चालू करें।")
+            cmd.contains("whatsapp") || cmd.contains("व्हाट्सएप") || cmd.contains("वाट्सएप") -> {
+                speak("व्हाट्सएप खोल रहा हूँ रोशन सर")
+                openApp("com.whatsapp", "https://web.whatsapp.com")
             }
-            lower.contains("notification") || lower.contains("नोटिफिकेशन") -> {
-                if (service?.openNotifications() == true) speakAndShow("नोटिफिकेशन खोल दिए।")
-                else updateStatus("पहले Accessibility चालू करें।")
+            cmd.contains("facebook") || cmd.contains("फेसबुक") -> {
+                speak("फेसबुक खोल रहा हूँ रोशन सर")
+                openApp("com.facebook.katana", "https://www.facebook.com")
             }
-            lower.contains("recent") || lower.contains("रीसेंट") -> {
-                if (service?.openRecents() == true) speakAndShow("रीसेंट ऐप्स खोल दिए।")
-                else updateStatus("पहले Accessibility चालू करें।")
+            cmd.contains("google") || cmd.contains("गूगल") -> {
+                speak("गूगल खोल रहा हूँ रोशन सर")
+                openApp("com.google.android.googlequicksearchbox", "https://www.google.com")
+            }
+            (cmd.contains("flash") || cmd.contains("torch") || cmd.contains("फ़्लैश") || cmd.contains("टॉर्च") || cmd.contains("लाइट")) &&
+            (cmd.contains("on") || cmd.contains("चालू") || cmd.contains("ऑन") || cmd.contains("जला")) -> {
+                toggleFlashlight(true)
+            }
+            (cmd.contains("flash") || cmd.contains("torch") || cmd.contains("फ़्लैश") || cmd.contains("टॉर्च") || cmd.contains("लाइट")) &&
+            (cmd.contains("off") || cmd.contains("बंद") || cmd.contains("ऑफ़") || cmd.contains("ऑफ")) -> {
+                toggleFlashlight(false)
             }
             else -> {
-                val opened = tryOpenApp(lower)
-                if (!opened) {
-                    speakAndShow("यह ऐप या कमांड नहीं मिला: $rawText")
-                }
+                speak("माफ़ कीजिए रोशन सर, यह कमांड समझ नहीं आया।")
+                statusText.text = "समझ नहीं आया: $cmd\n(बोलें: YouTube खोलो, WhatsApp खोलो, टॉर्च चालू करो)"
             }
         }
     }
 
-    private fun tryOpenApp(spokenLower: String): Boolean {
-        val cleanQuery = spokenLower
-            .replace("खोलो", "")
-            .replace("ओपन", "")
-            .replace("open", "")
-            .replace("चालू करो", "")
-            .trim()
+    private fun openApp(packageName: String, fallbackUrl: String) {
+        val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
+        if (launchIntent != null) {
+            startActivity(launchIntent)
+        } else {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(fallbackUrl)))
+        }
+    }
 
-        if (cleanQuery.isEmpty()) return false
-
-        val pm = packageManager
-        val apps = pm.getInstalledApplications(0)
-        for (app in apps) {
-            val label = pm.getApplicationLabel(app).toString().lowercase(Locale.getDefault())
-            if (label.contains(cleanQuery) || cleanQuery.contains(label)) {
-                val launchIntent = pm.getLaunchIntentForPackage(app.packageName)
-                if (launchIntent != null) {
-                    startActivity(launchIntent)
-                    speakAndShow("$label खोल रहा हूँ।")
-                    return true
-                }
+    private fun toggleFlashlight(turnOn: Boolean) {
+        val cameraManager = getSystemService(Context.CAMERA_SERVICE) as CameraManager
+        try {
+            val cameraId = cameraManager.cameraIdList[0]
+            cameraManager.setTorchMode(cameraId, turnOn)
+            isFlashOn = turnOn
+            if (turnOn) {
+                speak("टॉर्च चालू कर दी है रोशन सर")
+                statusText.text = "फ़्लैशलाइट: ON"
+            } else {
+                speak("टॉर्च बंद कर दी है रोशन सर")
+                statusText.text = "फ़्लैशलाइट: OFF"
             }
-        }
-        return false
-    }
-
-    private fun speakAndShow(message: String) {
-        updateStatus(message)
-        if (ttsReady) {
-            tts?.speak(message, TextToSpeech.QUEUE_FLUSH, null, null)
+        } catch (e: CameraAccessException) {
+            speak("फ़्लैशलाइट कंट्रोल नहीं हो पाई")
+            Toast.makeText(this, "Error: ${e.message}", Toast.LENGTH_SHORT).show()
         }
     }
 
-    private fun updateStatus(message: String) {
-        statusText.text = message
+    private fun speak(text: String) {
+        tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, null)
     }
 
     override fun onDestroy() {
-        tts?.stop()
-        tts?.shutdown()
+        if (::tts.isInitialized) {
+            tts.stop()
+            tts.shutdown()
+        }
         super.onDestroy()
     }
 }
